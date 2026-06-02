@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from PyQt6.QtCore import QMimeData, QSize, Qt, QUrl
+from PyQt6.QtGui import QAction, QDrag, QImageReader, QKeySequence, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QSplitter,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+IMAGE_SUFFIXES = {
+    ".avif",
+    ".bmp",
+    ".gif",
+    ".heic",
+    ".jpeg",
+    ".jpg",
+    ".png",
+    ".svg",
+    ".webp",
+}
+
+BASE = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "finder-pages"
+NAMES = BASE / ".names"
+
+
+def page_name(path: Path) -> str:
+    try:
+        rel = path.resolve().relative_to(BASE.resolve())
+    except ValueError:
+        return path.name or "Images"
+
+    slot = rel.parts[0] if rel.parts else ""
+    if slot in {"h", "j", "k", "l"}:
+        name_file = NAMES / slot
+        if name_file.exists():
+            name = name_file.read_text(errors="ignore").splitlines()
+            if name and name[0].strip():
+                return name[0].strip()
+        return f"page-{slot}"
+
+    return path.name or "Images"
+
+
+def page_slot(path: Path) -> str | None:
+    try:
+        rel = path.resolve().relative_to(BASE.resolve())
+    except ValueError:
+        return None
+
+    slot = rel.parts[0] if rel.parts else ""
+    return slot if slot in {"h", "j", "k", "l"} else None
+
+
+def is_image(path: Path) -> bool:
+    return path.suffix.lower() in IMAGE_SUFFIXES
+
+
+def collect_images(root: Path) -> list[Path]:
+    root = root.expanduser()
+    if root.is_file():
+        return [root.resolve()] if is_image(root) else []
+
+    images: list[Path] = []
+    if not root.exists():
+        return images
+
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        try:
+            target = entry.resolve()
+        except OSError:
+            continue
+
+        if target.is_file() and is_image(target):
+            images.append(target)
+        elif target.is_dir():
+            for child in sorted(target.rglob("*"), key=lambda p: str(p).lower()):
+                if child.is_file() and is_image(child):
+                    images.append(child.resolve())
+
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for image in images:
+        if image not in seen:
+            unique.append(image)
+            seen.add(image)
+    return unique
+
+
+class Thumb(QFrame):
+    def __init__(self, path: Path, size: int, on_select):
+        super().__init__()
+        self.path = path
+        self.on_select = on_select
+        self.selected = False
+        self.drag_start = None
+        self.setObjectName("thumb")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        self.image = QLabel()
+        self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image.setFixedSize(size, size)
+
+        self.label = QLabel(path.name)
+        self.label.setObjectName("thumbLabel")
+        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.label.setToolTip(str(path))
+        self.label.setWordWrap(False)
+        self.label.setFixedWidth(size)
+        self.label.setFixedHeight(22)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(7, 7, 7, 7)
+        layout.setSpacing(6)
+        layout.addWidget(self.image)
+        layout.addWidget(self.label)
+        self.set_thumbnail_size(size)
+
+    def set_thumbnail_size(self, size: int) -> None:
+        self.image.setFixedSize(size, size)
+        self.label.setFixedWidth(size)
+        self.setFixedSize(size + 16, size + 52)
+        pix = QPixmap(str(self.path))
+        if pix.isNull():
+            self.image.setText("no preview")
+            return
+        self.image.setPixmap(
+            pix.scaled(
+                QSize(size, size),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+    def set_selected(self, selected: bool) -> None:
+        self.selected = selected
+        self.setProperty("selected", selected)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_start = event.position().toPoint()
+        self.on_select(self.path)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_start is None:
+            return
+        if not (event.buttons() & Qt.MouseButton.LeftButton):
+            return
+        if (event.position().toPoint() - self.drag_start).manhattanLength() < QApplication.startDragDistance():
+            return
+
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(self.path))])
+
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        pix = self.image.pixmap()
+        if pix is not None and not pix.isNull():
+            drag.setPixmap(pix.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        drag.exec(Qt.DropAction.CopyAction)
+        self.drag_start = None
+
+
+class Viewer(QMainWindow):
+    def __init__(self, root: Path, big: bool):
+        super().__init__()
+        self.root = root
+        self.images = collect_images(root)
+        self.index = 0
+        self.thumb_size = 172 if not big else 132
+        self.thumbs: list[Thumb] = []
+        self.big = big
+
+        title = page_name(root)
+        self.setWindowTitle(f"Black Archive Images - {title}")
+        self.resize(1180, 760)
+        self.setMinimumSize(900, 560)
+
+        self.stage = QLabel()
+        self.stage.setObjectName("stage")
+        self.stage.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.stage.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        self.caption = QLabel()
+        self.caption.setObjectName("caption")
+        self.caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.stage_box = QWidget()
+        stage_layout = QVBoxLayout(self.stage_box)
+        stage_layout.setContentsMargins(14, 14, 14, 14)
+        stage_layout.setSpacing(10)
+        stage_layout.addWidget(self.stage, 1)
+        stage_layout.addWidget(self.caption)
+
+        self.grid_host = QWidget()
+        self.grid = QGridLayout(self.grid_host)
+        self.grid.setContentsMargins(12, 12, 12, 12)
+        self.grid.setHorizontalSpacing(10)
+        self.grid.setVerticalSpacing(10)
+        self.grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("wall")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.grid_host)
+
+        self.splitter = QSplitter()
+        self.splitter.addWidget(self.scroll)
+        self.splitter.addWidget(self.stage_box)
+        self.splitter.setStretchFactor(0, 2)
+        self.splitter.setStretchFactor(1, 1)
+        self.setCentralWidget(self.splitter)
+        self.stage_box.setVisible(big)
+        self.set_visualizer_ratio()
+
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("title")
+
+        toolbar = QToolBar()
+        toolbar.setObjectName("bar")
+        toolbar.setMovable(False)
+        toolbar.addWidget(self.title_label)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toolbar.addWidget(spacer)
+
+        smaller = QPushButton("-")
+        smaller.clicked.connect(lambda: self.adjust_thumbs(-24))
+        toolbar.addWidget(smaller)
+
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(96, 260)
+        self.slider.setValue(self.thumb_size)
+        self.slider.setFixedWidth(160)
+        self.slider.valueChanged.connect(self.set_thumb_size)
+        toolbar.addWidget(self.slider)
+
+        larger = QPushButton("+")
+        larger.clicked.connect(lambda: self.adjust_thumbs(24))
+        toolbar.addWidget(larger)
+
+        import_clipboard = QPushButton("clip")
+        import_clipboard.setToolTip("Import copied Firefox image or image link")
+        import_clipboard.clicked.connect(self.import_clipboard)
+        toolbar.addWidget(import_clipboard)
+
+        import_download = QPushButton("latest")
+        import_download.setToolTip("Index latest image from Downloads")
+        import_download.clicked.connect(self.import_latest_download)
+        toolbar.addWidget(import_download)
+
+        remove = QPushButton("remove")
+        remove.setToolTip("Remove selected image from the index")
+        remove.clicked.connect(self.remove_selected)
+        toolbar.addWidget(remove)
+
+        rename = QPushButton("rename")
+        rename.setToolTip("Rename selected image")
+        rename.clicked.connect(self.rename_selected)
+        toolbar.addWidget(rename)
+
+        refresh = QPushButton("reload")
+        refresh.clicked.connect(self.reload)
+        toolbar.addWidget(refresh)
+        self.addToolBar(toolbar)
+
+        self.add_shortcuts()
+        self.apply_style()
+        self.populate()
+
+    def add_shortcuts(self) -> None:
+        shortcuts = {
+            "Left": self.prev_image,
+            "H": self.prev_image,
+            "Right": self.next_image,
+            "L": self.next_image,
+            "F": self.toggle_fullscreen,
+            "V": self.toggle_visualizer,
+            "D": self.remove_selected,
+            "N": self.rename_selected,
+            "C": self.import_clipboard,
+            "Ctrl+V": self.import_clipboard,
+            "Ctrl+D": self.import_latest_download,
+            "Escape": self.close,
+            "Return": self.open_external,
+            "O": self.open_external,
+            "R": self.reload,
+        }
+        for key, callback in shortcuts.items():
+            action = QAction(self)
+            action.setShortcut(QKeySequence(key))
+            action.triggered.connect(callback)
+            self.addAction(action)
+
+    def apply_style(self) -> None:
+        self.setStyleSheet(
+            """
+            QMainWindow, QWidget {
+                background: #0b0b0a;
+                color: #e8dfc8;
+                font-family: "JetBrainsMono Nerd Font", "JetBrainsMono NF", monospace;
+                font-size: 12px;
+            }
+            QToolBar#bar {
+                background: rgba(11, 11, 10, 0.96);
+                border-bottom: 1px solid rgba(194, 162, 74, 0.34);
+                spacing: 8px;
+                padding: 8px;
+            }
+            QLabel#title {
+                color: #c2a24a;
+                font-size: 18px;
+                font-weight: 700;
+                padding-left: 8px;
+                letter-spacing: 0.04em;
+            }
+            QLabel#stage {
+                background: #050504;
+                border: 1px solid rgba(194, 162, 74, 0.36);
+                border-radius: 8px;
+            }
+            QLabel#caption {
+                color: #9c927d;
+                padding: 2px;
+            }
+            QScrollArea#wall {
+                border: none;
+                background: #0b0b0a;
+            }
+            QFrame#thumb {
+                background: rgba(22, 21, 17, 0.72);
+                border: 1px solid rgba(58, 51, 37, 0.92);
+                border-radius: 8px;
+            }
+            QFrame#thumb[selected="true"] {
+                background: rgba(194, 162, 74, 0.10);
+                border: 1px solid rgba(194, 162, 74, 0.82);
+            }
+            QLabel#thumbLabel {
+                color: #9c927d;
+            }
+            QPushButton {
+                background: #161511;
+                border: 1px solid rgba(194, 162, 74, 0.38);
+                border-radius: 6px;
+                color: #e8dfc8;
+                padding: 6px 10px;
+            }
+            QPushButton:hover {
+                border-color: #c2a24a;
+                color: #c2a24a;
+            }
+            QSlider::groove:horizontal {
+                height: 3px;
+                background: #3a3325;
+            }
+            QSlider::handle:horizontal {
+                background: #c2a24a;
+                width: 12px;
+                margin: -5px 0;
+                border-radius: 6px;
+            }
+            QScrollBar:vertical {
+                background: #0b0b0a;
+                width: 8px;
+            }
+            QScrollBar::handle:vertical {
+                background: #3a3325;
+                border-radius: 4px;
+            }
+            """
+        )
+
+    def populate(self) -> None:
+        while self.grid.count():
+            item = self.grid.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        self.thumbs.clear()
+
+        if not self.images:
+            empty = QLabel("No images indexed here yet")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setObjectName("caption")
+            self.grid.addWidget(empty, 0, 0)
+            self.stage.setText("Index images with Space+l in Yazi")
+            self.caption.setText(str(self.root))
+            return
+
+        for i, path in enumerate(self.images):
+            thumb = Thumb(path, self.thumb_size, self.select_image)
+            self.thumbs.append(thumb)
+        self.layout_thumbs()
+
+        self.index = min(self.index, len(self.images) - 1)
+        self.select_image(self.images[self.index])
+
+    def set_thumb_size(self, size: int) -> None:
+        self.thumb_size = size
+        for thumb in self.thumbs:
+            thumb.set_thumbnail_size(size)
+        self.layout_thumbs()
+
+    def columns_for_width(self) -> int:
+        viewport_width = max(self.scroll.viewport().width(), self.width())
+        card_width = self.thumb_size + 16
+        gap = self.grid.horizontalSpacing()
+        usable = max(1, viewport_width - 24)
+        return max(1, usable // (card_width + gap))
+
+    def layout_thumbs(self) -> None:
+        while self.grid.count():
+            self.grid.takeAt(0)
+
+        columns = self.columns_for_width()
+        for i, thumb in enumerate(self.thumbs):
+            self.grid.addWidget(
+                thumb,
+                i // columns,
+                i % columns,
+                alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            )
+
+    def adjust_thumbs(self, delta: int) -> None:
+        self.slider.setValue(max(96, min(260, self.slider.value() + delta)))
+
+    def select_image(self, path: Path) -> None:
+        try:
+            self.index = self.images.index(path)
+        except ValueError:
+            self.index = 0
+
+        for thumb in self.thumbs:
+            thumb.set_selected(thumb.path == path)
+
+        pix = QPixmap(str(path))
+        if pix.isNull():
+            self.stage.setText("Could not load image")
+            self.caption.setText(str(path))
+            return
+
+        size = self.stage.size() - QSize(30, 30)
+        self.stage.setPixmap(
+            pix.scaled(
+                size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        self.caption.setText(f"{path.name}  -  {path.parent}")
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.set_visualizer_ratio()
+        if self.thumbs:
+            self.layout_thumbs()
+        if self.images:
+            self.select_image(self.images[self.index])
+
+    def next_image(self) -> None:
+        if self.images:
+            self.select_image(self.images[(self.index + 1) % len(self.images)])
+
+    def prev_image(self) -> None:
+        if self.images:
+            self.select_image(self.images[(self.index - 1) % len(self.images)])
+
+    def toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def toggle_visualizer(self) -> None:
+        visible = not self.stage_box.isVisible()
+        self.stage_box.setVisible(visible)
+        self.set_visualizer_ratio()
+        self.populate()
+        if visible and self.images:
+            self.select_image(self.images[self.index])
+
+    def set_visualizer_ratio(self) -> None:
+        if not self.stage_box.isVisible():
+            return
+
+        width = max(self.splitter.width(), 900)
+        if self.big:
+            self.splitter.setSizes([max(width // 3, 260), max((width * 2) // 3, 520)])
+        else:
+            self.splitter.setSizes([max((width * 2) // 3, 520), max(width // 3, 280)])
+
+    def open_external(self) -> None:
+        if self.images:
+            subprocess.Popen(["xdg-open", str(self.images[self.index])])
+
+    def current_slot(self) -> str:
+        return page_slot(self.root) or "l"
+
+    def run_finder_page(self, *args: str) -> bool:
+        command = [str(Path.home() / ".local/bin/finder-page"), *args]
+        result = subprocess.run(command)
+        return result.returncode == 0
+
+    def finder_page_output(self, *args: str) -> str | None:
+        command = [str(Path.home() / ".local/bin/finder-page"), *args]
+        result = subprocess.run(command, text=True, capture_output=True)
+        if result.returncode != 0:
+            return None
+        return result.stdout.strip()
+
+    def remove_selected(self) -> None:
+        if not self.images:
+            return
+
+        current = self.images[self.index]
+        if not self.run_finder_page("remove", self.current_slot(), str(current)):
+            QMessageBox.warning(
+                self,
+                "Black Archive Images",
+                "Could not remove this image from the index.",
+            )
+            return
+
+        self.reload()
+
+    def rename_selected(self) -> None:
+        if not self.images:
+            return
+
+        current = self.images[self.index]
+        new_name, accepted = QInputDialog.getText(
+            self,
+            "Rename image",
+            "New filename:",
+            text=current.name,
+        )
+        if not accepted:
+            return
+
+        new_name = new_name.strip()
+        if not new_name or new_name == current.name:
+            return
+
+        renamed = self.finder_page_output("rename", self.current_slot(), str(current), new_name)
+        if not renamed:
+            QMessageBox.warning(
+                self,
+                "Black Archive Images",
+                "Could not rename this image.",
+            )
+            return
+
+        renamed_path = Path(renamed)
+        self.images = collect_images(self.root)
+        self.index = self.images.index(renamed_path) if renamed_path in self.images else 0
+        self.populate()
+
+    def import_clipboard(self) -> None:
+        if self.run_finder_page("import-clipboard", self.current_slot()):
+            self.reload()
+
+    def import_latest_download(self) -> None:
+        if self.run_finder_page("import-latest-download", self.current_slot()):
+            self.reload()
+
+    def reload(self) -> None:
+        current = self.images[self.index] if self.images else None
+        self.images = collect_images(self.root)
+        if current in self.images:
+            self.index = self.images.index(current)
+        else:
+            self.index = 0
+        self.populate()
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Black Archive image wall for finder pages")
+    parser.add_argument("path", nargs="?", default=str(BASE / "l"))
+    parser.add_argument("--big", action="store_true", help="favor the large preview stage")
+    parser.add_argument("--check", action="store_true", help="print discovered image count and exit")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    root = Path(args.path).expanduser()
+
+    if args.check:
+        images = collect_images(root)
+        print(f"{len(images)} images")
+        for image in images[:20]:
+            print(image)
+        return 0
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("Black Archive Images")
+    if not QImageReader.supportedImageFormats():
+        QMessageBox.warning(None, "Black Archive Images", "Qt image support is unavailable.")
+
+    viewer = Viewer(root, args.big)
+    if args.big:
+        viewer.showMaximized()
+    else:
+        viewer.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

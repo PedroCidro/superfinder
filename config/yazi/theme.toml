@@ -1,0 +1,102 @@
+#:schema https://yazi-rs.github.io/schemas/theme.json
+
+[app]
+overall = { bg = "#0b0b0a" }
+
+[mgr]
+cwd = { fg = "#c2a24a", bold = true }
+find_keyword = { fg = "#0b0b0a", bg = "#c2a24a", bold = true }
+find_position = { fg = "#9c927d" }
+symlink_target = { fg = "#7b8f8a" }
+marker_copied = { fg = "#6f7f5c", bg = "#161511", bold = true }
+marker_cut = { fg = "#7a2e2e", bg = "#161511", bold = true }
+marker_marked = { fg = "#c2a24a", bg = "#3a3325", bold = true }
+marker_selected = { fg = "#c2a24a", bg = "#3a3325", bold = true }
+count_copied = { fg = "#6f7f5c" }
+count_cut = { fg = "#7a2e2e" }
+count_selected = { fg = "#c2a24a" }
+border_style = { fg = "#3a3325" }
+
+[indicator]
+parent = { fg = "#5f4d25" }
+current = { fg = "#c2a24a" }
+preview = { fg = "#5f4d25" }
+
+[tabs]
+active = { fg = "#c2a24a", bg = "#161511", bold = true }
+inactive = { fg = "#9c927d", bg = "#0b0b0a" }
+sep_inner = { open = "", close = "" }
+sep_outer = { open = "", close = "" }
+
+[mode]
+normal_main = { fg = "#0b0b0a", bg = "#c2a24a", bold = true }
+normal_alt = { fg = "#c2a24a", bg = "#161511" }
+select_main = { fg = "#0b0b0a", bg = "#6f7f5c", bold = true }
+select_alt = { fg = "#6f7f5c", bg = "#161511" }
+unset_main = { fg = "#0b0b0a", bg = "#7a2e2e", bold = true }
+unset_alt = { fg = "#7a2e2e", bg = "#161511" }
+
+[status]
+overall = { fg = "#9c927d", bg = "#0b0b0a" }
+sep_left = { open = "", close = "" }
+sep_right = { open = "", close = "" }
+perm_type = { fg = "#c2a24a" }
+perm_read = { fg = "#6f7f5c" }
+perm_write = { fg = "#d8bb6a" }
+perm_exec = { fg = "#7a2e2e" }
+perm_sep = { fg = "#3a3325" }
+progress_label = { fg = "#e8dfc8" }
+progress_normal = { fg = "#c2a24a", bg = "#3a3325" }
+progress_error = { fg = "#7a2e2e", bg = "#3a3325" }
+
+[which]
+cols = 3
+mask = { bg = "#0b0b0a" }
+cand = { fg = "#c2a24a", bold = true }
+rest = { fg = "#9c927d" }
+desc = { fg = "#e8dfc8" }
+separator = " -> "
+separator_style = { fg = "#5f4d25" }
+
+[confirm]
+border = { fg = "#c2a24a" }
+title = { fg = "#c2a24a", bold = true }
+body = { fg = "#e8dfc8" }
+list = { fg = "#9c927d" }
+btn_yes = { fg = "#0b0b0a", bg = "#7a2e2e", bold = true }
+btn_no = { fg = "#0b0b0a", bg = "#c2a24a", bold = true }
+btn_labels = ["yes", "no"]
+
+[input]
+border = { fg = "#3a3325" }
+title = { fg = "#c2a24a", bold = true }
+value = { fg = "#e8dfc8" }
+selected = { fg = "#0b0b0a", bg = "#c2a24a" }
+
+[cmp]
+border = { fg = "#3a3325" }
+active = { fg = "#0b0b0a", bg = "#c2a24a", bold = true }
+inactive = { fg = "#9c927d" }
+
+[tasks]
+border = { fg = "#3a3325" }
+title = { fg = "#c2a24a", bold = true }
+hovered = { fg = "#0b0b0a", bg = "#c2a24a" }
+
+[help]
+on = { fg = "#c2a24a", bold = true }
+run = { fg = "#7b8f8a" }
+desc = { fg = "#e8dfc8" }
+hovered = { fg = "#0b0b0a", bg = "#c2a24a" }
+footer = { fg = "#9c927d" }
+
+[filetype]
+rules = [
+	{ mime = "inode/directory", fg = "#c2a24a", bold = true },
+	{ mime = "image/*", fg = "#d8bb6a" },
+	{ mime = "{audio,video}/*", fg = "#9a7aa0" },
+	{ mime = "text/*", fg = "#e8dfc8" },
+	{ mime = "application/{json,ndjson,javascript}", fg = "#7b8f8a" },
+	{ mime = "application/{zip,rar,7z*,tar,gzip,xz,zstd,bzip*,lzma,archive}", fg = "#9a4444" },
+	{ name = "*", fg = "#9c927d" },
+]

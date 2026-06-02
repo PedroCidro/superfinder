@@ -1,0 +1,30 @@
+#:schema https://yazi-rs.github.io/schemas/keymap.json
+
+[mgr]
+prepend_keymap = [
+	{ on = ["g", "h"], run = "cd ~", desc = "Go home" },
+	{ on = ["g", "c"], run = "cd ~/.config", desc = "Go config" },
+	{ on = ["g", "d"], run = "cd ~/Downloads", desc = "Go downloads" },
+	{ on = ["g", "p"], run = "cd ~/Pictures", desc = "Go pictures" },
+	{ on = ["g", "v"], run = "cd ~/venus", desc = "Go venus" },
+	{ on = ["."], run = "hidden toggle", desc = "Toggle hidden files" },
+	{ on = [" ", "h"], run = "shell -- ~/.local/bin/finder-page add h %h", desc = "Index hovered into finder page h" },
+	{ on = [" ", "j"], run = "shell -- ~/.local/bin/finder-page add j %h", desc = "Index hovered into finder page j" },
+	{ on = [" ", "k"], run = "shell -- ~/.local/bin/finder-page add k %h", desc = "Index hovered into finder page k" },
+	{ on = [" ", "l"], run = "shell -- ~/.local/bin/finder-page add l %h", desc = "Index hovered into finder page l" },
+	{ on = [" ", "H"], run = "shell -- ~/.local/bin/finder-page name h", desc = "Name finder page h" },
+	{ on = [" ", "J"], run = "shell -- ~/.local/bin/finder-page name j", desc = "Name finder page j" },
+	{ on = [" ", "K"], run = "shell -- ~/.local/bin/finder-page name k", desc = "Name finder page k" },
+	{ on = [" ", "L"], run = "shell -- ~/.local/bin/finder-page name l", desc = "Name finder page l" },
+	{ on = [" ", "d"], run = "shell -- ~/.local/bin/finder-page remove-current \"$PWD\" %h", desc = "Remove hovered item from current finder page" },
+	{ on = [" ", "c"], run = "shell -- ~/.local/bin/finder-page import-clipboard l", desc = "Import Firefox clipboard into image page" },
+	{ on = [" ", "D"], run = "shell -- ~/.local/bin/finder-page import-latest-download l", desc = "Index latest downloaded image" },
+	{ on = ["F"], run = "search --via=fd", desc = "Find files with fd" },
+	{ on = ["R"], run = "search --via=rg", desc = "Search content with rg" },
+	{ on = ["i"], run = "shell -- ~/.local/bin/finder-page gallery-current \"$PWD\"", desc = "Open current page as image gallery" },
+	{ on = ["L"], run = "linemode mtime", desc = "Show modified time" },
+	{ on = ["S"], run = "linemode size", desc = "Show size" },
+	{ on = ["P"], run = "linemode permissions", desc = "Show permissions" },
+	{ on = ["n"], run = "shell --block -- nvim \"$PWD\"", desc = "Open nvim in current page" },
+	{ on = ["o"], run = "open --interactive", desc = "Open with..." },
+]

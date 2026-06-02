@@ -1,0 +1,447 @@
+#!/bin/sh
+set -eu
+
+base="${XDG_DATA_HOME:-$HOME/.local/share}/finder-pages"
+names="$base/.names"
+
+usage() {
+	printf 'usage: finder-page add|remove|rename|open|name|gallery|gallery-big|import-clipboard|import-latest-download h|j|k|l [path|name]\n' >&2
+	printf '       finder-page gallery-current [path]\n' >&2
+	printf '       finder-page remove-current [page-path] [path]\n' >&2
+	exit 2
+}
+
+notify() {
+	if command -v notify-send >/dev/null 2>&1; then
+		notify-send "Finder pages" "$1" >/dev/null 2>&1 || true
+	fi
+}
+
+slot_dir() {
+	case "$1" in
+		h|j|k|l) printf '%s/%s\n' "$base" "$1" ;;
+		*) usage ;;
+	esac
+}
+
+ensure_page() {
+	dir=$(slot_dir "$1")
+	mkdir -p "$dir"
+	mkdir -p "$names"
+
+	if [ -f "$dir/.page-name" ] && [ ! -f "$names/$1" ]; then
+		sed -n '1p' "$dir/.page-name" > "$names/$1"
+	fi
+
+	if [ ! -f "$names/$1" ]; then
+		printf 'page-%s\n' "$1" > "$names/$1"
+	fi
+
+	printf '%s\n' "$dir"
+}
+
+page_name() {
+	ensure_page "$1" >/dev/null
+	name=$(sed -n '1p' "$names/$1" 2>/dev/null || true)
+	if [ -n "$name" ]; then
+		printf '%s\n' "$name"
+	else
+		printf 'page-%s\n' "$1"
+	fi
+}
+
+page_from_path() {
+	path=$(realpath -m -- "${1:-$PWD}")
+	case "$path" in
+		"$base"/h) printf 'h\n' ;;
+		"$base"/j) printf 'j\n' ;;
+		"$base"/k) printf 'k\n' ;;
+		"$base"/l) printf 'l\n' ;;
+		*) return 1 ;;
+	esac
+}
+
+entry_matches_path() {
+	entry=$1
+	target=$2
+
+	entry_target=$(realpath -m -- "$entry")
+	if [ "$entry_target" = "$target" ]; then
+		return 0
+	fi
+
+	if [ -d "$entry_target" ]; then
+		case "$target" in
+			"$entry_target"/*) return 0 ;;
+		esac
+	fi
+
+	return 1
+}
+
+find_index_entry() {
+	slot=$1
+	target=$(realpath -m -- "$2")
+	dir=$(ensure_page "$slot")
+
+	for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		[ "$(basename -- "$entry")" = ".page-name" ] && continue
+
+		entry_target=$(realpath -m -- "$entry")
+		if [ "$entry_target" = "$target" ]; then
+			printf '%s\n' "$entry"
+			return 0
+		fi
+	done
+
+	for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		[ "$(basename -- "$entry")" = ".page-name" ] && continue
+
+		if entry_matches_path "$entry" "$target"; then
+			printf '%s\n' "$entry"
+			return 0
+		fi
+	done
+
+	return 1
+}
+
+replace_index_entry() {
+	slot=$1
+	old=$2
+	new=$3
+
+	if entry=$(find_index_entry "$slot" "$old"); then
+		rm -f -- "$entry"
+		"$0" add "$slot" "$new" >/dev/null
+	fi
+}
+
+gallery_target() {
+	case "${1:-}" in
+		h|j|k|l) ensure_page "$1" ;;
+		*) realpath -m -- "${1:-$PWD}" ;;
+	esac
+}
+
+open_gallery() {
+	target=$(gallery_target "$1")
+	mode=${2:-normal}
+
+	if [ ! -e "$target" ]; then
+		notify "Cannot open missing gallery: $target"
+		exit 1
+	fi
+
+	viewer="$HOME/.local/bin/black-archive-images"
+
+	if [ ! -x "$viewer" ]; then
+		notify "Missing black-archive-images viewer"
+		exit 1
+	fi
+
+	if [ "$mode" = "big" ]; then
+		exec "$viewer" --big "$target"
+	fi
+
+	exec "$viewer" "$target"
+}
+
+unique_link_name() {
+	dir=$1
+	target=$2
+	base_name=$(basename -- "$target")
+	[ -n "$base_name" ] || base_name="root"
+
+	candidate=$base_name
+	i=2
+	while [ -e "$dir/$candidate" ] || [ -L "$dir/$candidate" ]; do
+		if [ -L "$dir/$candidate" ] && [ "$(readlink -- "$dir/$candidate")" = "$target" ]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+		candidate="${base_name}-${i}"
+		i=$((i + 1))
+	done
+
+	printf '%s\n' "$candidate"
+}
+
+extension_for_mime() {
+	case "$1" in
+		image/png) printf 'png\n' ;;
+		image/jpeg) printf 'jpg\n' ;;
+		image/webp) printf 'webp\n' ;;
+		image/gif) printf 'gif\n' ;;
+		image/bmp) printf 'bmp\n' ;;
+		image/svg+xml) printf 'svg\n' ;;
+		*) printf 'img\n' ;;
+	esac
+}
+
+first_clipboard_text() {
+	if wl-paste --type text/uri-list >/dev/null 2>&1; then
+		wl-paste --type text/uri-list | sed '/^#/d; /^[[:space:]]*$/d; q'
+	elif wl-paste --type text/plain >/dev/null 2>&1; then
+		wl-paste --type text/plain | sed '/^[[:space:]]*$/d; q'
+	fi
+}
+
+decode_file_uri() {
+	python -c 'import sys, urllib.parse; uri=sys.argv[1]; print(urllib.parse.unquote(uri[7:]))' "$1"
+}
+
+download_url() {
+	url=$1
+	dest=$2
+
+	if command -v curl >/dev/null 2>&1; then
+		curl -L --fail --silent --show-error --output "$dest" "$url"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$dest" "$url"
+	else
+		notify "Install curl or wget to import image links"
+		return 1
+	fi
+}
+
+import_clipboard() {
+	slot=$1
+	dir=$(ensure_page "$slot")
+	imports="$base/.imports/$slot"
+	mkdir -p "$imports"
+
+	if ! command -v wl-paste >/dev/null 2>&1; then
+		notify "wl-paste is required for clipboard import"
+		exit 1
+	fi
+
+	types=$(wl-paste --list-types 2>/dev/null || true)
+	for mime in image/png image/jpeg image/webp image/gif image/bmp image/svg+xml; do
+		if printf '%s\n' "$types" | grep -qx "$mime"; then
+			ext=$(extension_for_mime "$mime")
+			dest="$imports/clipboard-$(date +%Y%m%d-%H%M%S).$ext"
+			wl-paste --type "$mime" > "$dest"
+			"$0" add "$slot" "$dest"
+			notify "Imported clipboard image into $(page_name "$slot")"
+			return 0
+		fi
+	done
+
+	text=$(first_clipboard_text || true)
+	text=$(printf '%s' "$text" | tr -d '\r')
+	if [ -z "$text" ]; then
+		notify "Clipboard has no image, file, or URL"
+		exit 1
+	fi
+
+	case "$text" in
+		file://*)
+			path=$(decode_file_uri "$text")
+			"$0" add "$slot" "$path"
+			;;
+		http://*|https://*)
+			ext=$(python -c 'import sys, urllib.parse, pathlib; p=urllib.parse.urlparse(sys.argv[1]).path; s=pathlib.Path(p).suffix.lower().lstrip("."); print(s if s in {"avif","bmp","gif","heic","jpeg","jpg","png","svg","webp"} else "jpg")' "$text")
+			dest="$imports/firefox-$(date +%Y%m%d-%H%M%S).$ext"
+			download_url "$text" "$dest"
+			"$0" add "$slot" "$dest"
+			notify "Downloaded image into $(page_name "$slot")"
+			;;
+		/*|~/*)
+			case "$text" in
+				~/*) path="$HOME/${text#~/}" ;;
+				*) path=$text ;;
+			esac
+			"$0" add "$slot" "$path"
+			;;
+		*)
+			notify "Clipboard is not an image, file path, or image URL"
+			exit 1
+			;;
+	esac
+}
+
+import_latest_download() {
+	slot=$1
+	download_dir="${XDG_DOWNLOAD_DIR:-$HOME/Downloads}"
+
+	if [ ! -d "$download_dir" ]; then
+		notify "Downloads directory not found: $download_dir"
+		exit 1
+	fi
+
+	image=$(find "$download_dir" -maxdepth 1 -type f \( \
+		-iname '*.avif' -o -iname '*.bmp' -o -iname '*.gif' -o \
+		-iname '*.heic' -o -iname '*.jpeg' -o -iname '*.jpg' -o \
+		-iname '*.png' -o -iname '*.svg' -o -iname '*.webp' \
+	\) -printf '%T@ %p\n' 2>/dev/null | sort -nr | sed -n '1s/^[^ ]* //p')
+
+	if [ -z "$image" ]; then
+		notify "No downloaded images found in $download_dir"
+		exit 1
+	fi
+
+	"$0" add "$slot" "$image"
+	notify "Indexed latest download: $(basename -- "$image")"
+}
+
+cmd=${1:-}
+[ -n "$cmd" ] || usage
+
+if [ "$cmd" = "gallery-current" ]; then
+	current=${2:-$PWD}
+	open_gallery "$current" normal
+fi
+
+if [ "$cmd" = "remove-current" ]; then
+	current=${2:-$PWD}
+	target=${3:-}
+	[ -n "$target" ] || usage
+
+	if slot=$(page_from_path "$current"); then
+		"$0" remove "$slot" "$target"
+		exit $?
+	fi
+
+	notify "Current directory is not a finder page"
+	exit 1
+fi
+
+slot=${2:-}
+[ -n "$slot" ] || usage
+
+case "$cmd" in
+	add)
+		dir=$(ensure_page "$slot")
+		target=${3:-$PWD}
+		[ -n "$target" ] || target=$PWD
+		target=$(realpath -m -- "$target")
+
+		if [ ! -e "$target" ]; then
+			notify "Cannot index missing path: $target"
+			exit 1
+		fi
+
+		link_name=$(unique_link_name "$dir" "$target")
+		link_path="$dir/$link_name"
+
+		if [ -L "$link_path" ] && [ "$(readlink -- "$link_path")" = "$target" ]; then
+			notify "Already indexed in $(page_name "$slot"): $link_name"
+			exit 0
+		fi
+
+		ln -s "$target" "$link_path"
+		notify "Indexed in $(page_name "$slot"): $link_name"
+		;;
+	remove)
+		target=${3:-}
+		[ -n "$target" ] || usage
+
+		if entry=$(find_index_entry "$slot" "$target"); then
+			rm -f -- "$entry"
+			notify "Removed from $(page_name "$slot"): $(basename -- "$entry")"
+		else
+			notify "Not indexed in $(page_name "$slot"): $(basename -- "$target")"
+			exit 1
+		fi
+		;;
+	rename)
+		old=${3:-}
+		new_name=${4:-}
+		[ -n "$old" ] && [ -n "$new_name" ] || usage
+
+		old=$(realpath -m -- "$old")
+		if [ ! -f "$old" ]; then
+			notify "Cannot rename missing file: $old"
+			exit 1
+		fi
+
+		case "$new_name" in
+			*/*)
+				notify "Use a filename only, not a path"
+				exit 1
+				;;
+		esac
+
+		case "$new_name" in
+			.*) ;;
+			*.*) ;;
+			*)
+				old_base=$(basename -- "$old")
+				case "$old_base" in
+					*.*) new_name="${new_name}.${old_base##*.}" ;;
+				esac
+				;;
+		esac
+
+		new="$(dirname -- "$old")/$new_name"
+		if [ "$new" = "$old" ]; then
+			exit 0
+		fi
+
+		if [ -e "$new" ]; then
+			notify "File already exists: $new_name"
+			exit 1
+		fi
+
+		mv -- "$old" "$new"
+		replace_index_entry "$slot" "$old" "$new"
+		notify "Renamed to $new_name"
+		printf '%s\n' "$new"
+		;;
+	open)
+		dir=$(ensure_page "$slot")
+		name=$(page_name "$slot")
+
+		if [ "$slot" = "l" ]; then
+			open_gallery "$slot" normal
+		fi
+
+		if command -v yazi >/dev/null 2>&1; then
+			exec kitty --class "finder-page-$slot" --title "Finder: $name [$slot]" -e yazi "$dir"
+		fi
+
+		exec dolphin "$dir"
+		;;
+	gallery)
+		open_gallery "$slot" normal
+		;;
+	gallery-big)
+		open_gallery "$slot" big
+		;;
+	import-clipboard)
+		import_clipboard "$slot"
+		;;
+	import-latest-download)
+		import_latest_download "$slot"
+		;;
+	name)
+		dir=$(ensure_page "$slot")
+		current=$(page_name "$slot")
+		new=${3:-}
+
+		if [ -z "$new" ]; then
+			if command -v rofi >/dev/null 2>&1; then
+				new=$(printf '%s\n' "$current" | rofi -dmenu -p "name page $slot")
+			elif [ -t 0 ]; then
+				printf 'name page %s [%s]: ' "$slot" "$current" >&2
+				read -r new
+			else
+				notify "Cannot name page $slot without rofi or a terminal"
+				exit 1
+			fi
+		fi
+
+		[ -n "$new" ] || exit 0
+		printf '%s\n' "$new" > "$names/$slot"
+		notify "Renamed page $slot to: $new"
+		;;
+	path)
+		ensure_page "$slot"
+		;;
+	*)
+		usage
+		;;
+esac
