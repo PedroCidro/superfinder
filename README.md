@@ -21,7 +21,8 @@ Arch packages:
 
 ```sh
 sudo pacman -S --needed yazi kitty python-pyqt6 python-pillow wl-clipboard \
-  fd ripgrep fzf zoxide ffmpeg poppler imagemagick 7zip jq resvg ueberzugpp
+  fd ripgrep fzf zoxide ffmpeg poppler imagemagick 7zip jq resvg ueberzugpp \
+  grim slurp
 ```
 
 Optional but useful:
@@ -66,6 +67,7 @@ Hyprland:
 - `SUPER+Q`, then `c`: import copied Firefox image/link
 - `SUPER+Q`, then `d`: index latest image from Downloads
 - `SUPER+Q`, then `n`, then `h/j/k/l`: name a page
+- `SUPER+SHIFT+P`: take a region screenshot and index it into Images
 
 Black Archive Images:
 

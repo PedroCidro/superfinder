@@ -5,7 +5,7 @@ base="${XDG_DATA_HOME:-$HOME/.local/share}/finder-pages"
 names="$base/.names"
 
 usage() {
-	printf 'usage: finder-page add|remove|rename|open|name|gallery|gallery-big|import-clipboard|import-latest-download h|j|k|l [path|name]\n' >&2
+	printf 'usage: finder-page add|remove|rename|open|name|gallery|gallery-big|import-clipboard|import-latest-download|screenshot h|j|k|l [path|name]\n' >&2
 	printf '       finder-page gallery-current [path]\n' >&2
 	printf '       finder-page remove-current [page-path] [path]\n' >&2
 	exit 2
@@ -287,6 +287,53 @@ import_latest_download() {
 	notify "Indexed latest download: $(basename -- "$image")"
 }
 
+capture_screenshot() {
+	slot=$1
+	mode=${2:-region}
+	dir="$HOME/Pictures/Screenshots"
+	mkdir -p "$dir"
+	file="$dir/$(date +%Y-%m-%d_%H-%M-%S)-superfinder.png"
+
+	if ! command -v grim >/dev/null 2>&1; then
+		notify "grim is required for screenshots"
+		exit 1
+	fi
+
+	case "$mode" in
+		full)
+			grim "$file"
+			;;
+		window)
+			if ! command -v hyprctl >/dev/null 2>&1; then
+				notify "hyprctl is required for window screenshots"
+				exit 1
+			fi
+			geom=$(hyprctl -j activewindow | python -c 'import sys,json; w=json.load(sys.stdin); print("%s,%s %sx%s" % (w["at"][0], w["at"][1], w["size"][0], w["size"][1]))')
+			grim -g "$geom" "$file"
+			;;
+		region)
+			if ! command -v slurp >/dev/null 2>&1; then
+				notify "slurp is required for region screenshots"
+				exit 1
+			fi
+			geom=$(slurp) || exit 0
+			grim -g "$geom" "$file"
+			;;
+		*)
+			notify "Unknown screenshot mode: $mode"
+			exit 2
+			;;
+	esac
+
+	if command -v wl-copy >/dev/null 2>&1; then
+		wl-copy < "$file"
+	fi
+
+	"$0" add "$slot" "$file"
+	notify "Screenshot indexed in $(page_name "$slot"): $(basename -- "$file")"
+	printf '%s\n' "$file"
+}
+
 cmd=${1:-}
 [ -n "$cmd" ] || usage
 
@@ -416,6 +463,9 @@ case "$cmd" in
 		;;
 	import-latest-download)
 		import_latest_download "$slot"
+		;;
+	screenshot)
+		capture_screenshot "$slot" "${3:-region}"
 		;;
 	name)
 		dir=$(ensure_page "$slot")
